@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dagster-coingecko-pipeline"
 version = "0.1.0"
-description = "Pipeline ELT de criptomoedas com Dagster, CoinGecko e BigQuery"
+description = "Cryptocurrency ELT pipeline with Dagster, CoinGecko and BigQuery"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
-    {name = "Thallys", email = "thallys.soares@nowle.io"},
+    {name = "Thallys Soares"},
 ]
 dependencies = [
     "dagster>=1.13",
