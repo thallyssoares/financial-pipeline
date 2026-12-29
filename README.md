@@ -1,268 +1,82 @@
-# Crypto Pipeline — Dagster + CoinGecko + BigQuery
+# Crypto Data Pipeline — Dagster, CoinGecko and BigQuery
 
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white)](https://python.org)
-[![Dagster](https://img.shields.io/badge/dagster-1.13-purple?logo=dagster&logoColor=white)](https://dagster.io)
-[![BigQuery](https://img.shields.io/badge/BigQuery-4285F4?logo=googlebigquery&logoColor=white)](https://cloud.google.com/bigquery)
-[![Tests](https://img.shields.io/badge/tests-10%2F10-brightgreen)](https://github.com/thallyssoares/financial-pipeline/actions)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+A Python ELT project that ingests cryptocurrency market data from the CoinGecko API, applies medallion-style transformations and makes enriched data available in BigQuery for analytics.
 
-Pipeline ELT de criptomoedas orquestrado pelo [Dagster](https://dagster.io), seguindo a arquitetura medalhao (Bronze -> Silver -> Gold). Extrai dados da API [CoinGecko](https://www.coingecko.com), aplica transformacoes e disponibiliza dados analiticos no [Google BigQuery](https://cloud.google.com/bigquery) para consumo em ferramentas de BI como Looker Studio.
+## Architecture
 
----
-
-## Recursos
-
-- **Arquitetura Medalhao** — Dados organizados em camadas progressivas de qualidade
-- **Pipeline idempotente** — Silver e Gold usam `WRITE_TRUNCATE`, podem ser reexecutadas sem duplicacao
-- **Agendamento automatico** — Pipeline executa diariamente as 08:00 UTC
-- **Qualidade de dados** — Asset Check valida a Gold apos cada materializacao
-- **Testes unitarios** — 10 testes cobrindo todas as funcoes de transformacao
-- **Containerizado** — Docker e Docker Compose para reproducibilidade
-- **CI/CD** — GitHub Actions roda lint e testes a cada push
-
----
-
-## Arquitetura
-
-### Visao Geral
-
-```
-+-------------+     +------------------+     +-------------------+
-|   Origem    | --> |   Bronze (Raw)   | --> |  Silver (Clean)   | --> Gold (Analytics) --> BI
-| CoinGecko   |     |   JSON bruto     |     |  Dados tipados    |     Tabela pronta
-| API         |     |   sem tratamento |     |  prontos p/ join  |     para dashboard
-+-------------+     +------------------+     +-------------------+
+```text
+CoinGecko API
+  ├── raw coin prices (Bronze)
+  └── raw trending coins (Bronze)
+         ↓
+      typed and flattened tables (Silver)
+         ↓
+      time-aligned trending / BTC price enrichment (Gold)
+         ↓
+      asset check and BI consumption
 ```
 
-### Fluxo de Dados Detalhado
+| Layer | Tables | Write strategy |
+| --- | --- | --- |
+| Bronze | coin_data, trending_data | Append raw observations |
+| Silver | coins, trending | Replace transformed snapshots |
+| Gold | trending_prices | Replace enriched results and run asset check |
 
-```
-                        COINGECKO API
-                             |
-              +--------------+--------------+
-              |                             |
-              v                             v
-   +---------------------+    +------------------------+
-   |   bronze.coin_data  |    |  bronze.trending_data  |
-   |     3 registros     |    |     1 registro         |
-   |   (BTC, ETH, SOL)   |    |   (lista de 15 coins)  |
-   |   WRITE_APPEND      |    |   WRITE_APPEND         |
-   +----------+----------+    +-----------+------------+
-              |                             |
-              | SELECT ingestion_timestamp, raw_payload
-              v                             v
-   +---------------------+    +------------------------+
-   |    silver.coins     |    |   silver.trending      |
-   |     3 linhas        |    |     15-30 linhas       |
-   |   JSON parseado     |    |   desaninhado p/ linhas|
-   |   WRITE_TRUNCATE    |    |   WRITE_TRUNCATE       |
-   +----------+----------+    +-----------+------------+
-              |                             |
-              +---------> join <------------+
-              |     (merge_asof por         |
-              |      extracted_at,          |
-              |      tolerancia 1h)         |
-              v                             v
-        +--------------------------------------+
-        |      gold.trending_prices            |
-        |      15-30 linhas enriquecidas       |
-        |   coin_id, name, trending_rank,      |
-        |   price_btc, btc_price_usd,          |
-        |   price_usd_estimated, extracted_at  |
-        |   WRITE_TRUNCATE + Asset Check       |
-        +--------------------------------------+
-                         |
-                         v
-                   LOOKER STUDIO
-                (Dashboard / BI)
-```
+The Gold transform uses a time-based join (`merge_asof`, with one-hour tolerance) and computes an estimated USD price for trending coins. Bronze is append-only; reprocessing Silver and Gold does not append duplicate snapshots. The project is a learning/portfolio implementation, not a financial trading or production service.
 
-### Esquema das Tabelas
+## Stack
 
-| Dataset | Tabela | Colunas Principais | Estrategia |
-|---------|--------|-------------------|------------|
-| `bronze` | `coin_data` | `ingestion_timestamp`, `raw_payload` | Append |
-| `bronze` | `trending_data` | `ingestion_timestamp`, `raw_payload` | Append |
-| `silver` | `coins` | `coin_id`, `price_usd`, `market_cap_usd`, `volume_usd`, `extracted_at` | Truncate |
-| `silver` | `trending` | `coin_id`, `trending_rank`, `price_btc`, `extracted_at` | Truncate |
-| `gold` | `trending_prices` | `coin_id`, `price_btc`, `btc_price_usd`, `price_usd_estimated`, `extracted_at` | Truncate + Check |
+Python 3.11+, Dagster, pandas, CoinGecko SDK, BigQuery, Docker, pytest, Ruff, GitHub Actions.
 
----
+## Getting started
 
-## Stack Tecnologica
-
-| Categoria | Tecnologia | Versao |
-|-----------|-----------|--------|
-| Orquestracao | [Dagster](https://dagster.io) | 1.13 |
-| Data Warehouse | [Google BigQuery](https://cloud.google.com/bigquery) | - |
-| Fonte de Dados | [CoinGecko API](https://www.coingecko.com) | SDK 3.0 |
-| Transformacao | [Pandas](https://pandas.pydata.org) | 3.0 |
-| Linguagem | [Python](https://python.org) | 3.11+ |
-| CI/CD | [GitHub Actions](https://github.com/features/actions) | - |
-| Container | [Docker](https://docker.com) | - |
-
----
-
-## Estrutura do Projeto
-
-```
-.
-├── assets/                          # Assets do Dagster (pipeline ELT)
-│   ├── __init__.py
-│   ├── raw_coins_data.py            # Bronze: extracao de BTC, ETH, SOL da API
-│   ├── raw_trending_data.py         # Bronze: extracao de trending coins da API
-│   ├── silver_coins.py              # Silver: parse JSON -> dados estruturados
-│   ├── silver_trending.py           # Silver: desaninha lista -> dados tabulares
-│   └── gold_trending_prices.py      # Gold: join temporal + enriquecimento + Asset Check
-├── tests/                           # Testes unitarios
-│   ├── __init__.py
-│   └── test_transforms.py           # 10 testes: parsing, transformacao, edge cases
-├── .github/workflows/ci.yml         # CI: lint + pytest a cada push
-├── definitions.py                   # Entry point do Dagster (assets, resources, schedules)
-├── resources.py                     # Recursos customizados (BigQuery, CoinGecko)
-├── Dockerfile                       # Imagem para containerizacao
-├── docker-compose.yml               # Orquestracao do container
-├── pyproject.toml                   # Configuracao do projeto e dependencias
-└── README.md
-```
-
----
-
-## Pre-requisitos
-
-- Python 3.11 ou superior
-- Google Cloud Platform com BigQuery ativado
-- Chave de API do CoinGecko (plano Demo, gratuita em [coingecko.com](https://www.coingecko.com))
-
----
-
-## Configuracao
+Requires a Google Cloud project with BigQuery enabled, permission to create datasets and load/query tables, and a CoinGecko demo API key. Cloud usage and API limits may apply. Use a dedicated sandbox project.
 
 ```bash
-# Clone o repositorio
 git clone https://github.com/thallyssoares/financial-pipeline.git
 cd financial-pipeline
-
-# Crie um ambiente virtual
 python -m venv .venv
-
-# Ative o ambiente
-# Linux/Mac:
-source .venv/bin/activate
-# Windows:
-.venv\Scripts\activate
-
-# Instale as dependencias
+source .venv/bin/activate # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-
-# Configure as variaveis de ambiente
 cp .env.example .env
-# Edite o .env com suas credenciais do GCP e CoinGecko
 ```
 
-### Autenticacao GCP
-
-O `BqResource` usa **Application Default Credentials (ADC)**. Apos instalar o [Google Cloud CLI](https://cloud.google.com/sdk/docs/install), autentique:
-
-```bash
-gcloud auth application-default login
-```
-
----
-
-## Execucao
-
-### Local (desenvolvimento)
+Set `BQ_PROJECT_ID` and `GECKO_API_KEY` in your local `.env`. Do not commit credentials. For local development, authenticate Application Default Credentials (ADC) with `gcloud auth application-default login`.
 
 ```bash
 dagster dev
 ```
 
-Acesse a UI em [http://localhost:3000](http://localhost:3000). Na interface:
-1. Va para a aba **Assets**
-2. Selecione todos os assets
-3. Clique em **Materialize all**
-
-### Docker
-
-```bash
-docker compose up --build
-```
-
-A UI estara disponivel em [http://localhost:3000](http://localhost:3000).
-
-### CLI (sem UI)
-
-```bash
-# Materializar um asset especifico
-dagster asset materialize --select raw_coins_data -f definitions.py
-
-# Materializar toda a pipeline
-dagster job execute -f definitions.py -j daily_refresh
-```
-
----
-
-## Testes
+Open the Dagster UI at the URL printed in the terminal. Review the five assets, then materialize them in dependency order (live API and BigQuery calls). The `daily_refresh` job defines an 08:00 UTC schedule; it must be enabled in a running Dagster deployment to execute automatically.
 
 ```bash
 pytest tests/ -v
+ruff check .
 ```
 
-Saida esperada:
+The unit-test suite covers transform and edge-case behavior, including missing BTC data. GitHub Actions runs lint and tests. This documentation review did not run a live BigQuery or CoinGecko pipeline.
 
-```
-tests/test_transforms.py::TestParseCoinPayload::test_valid_coin PASSED
-tests/test_transforms.py::TestParseCoinPayload::test_null_fields PASSED
-tests/test_transforms.py::TestParseTrendingPayload::test_multiple_coins PASSED
-tests/test_transforms.py::TestParseTrendingPayload::test_empty_coins PASSED
-tests/test_transforms.py::TestTransformBronzeCoinsToSilver::test_single_row PASSED
-tests/test_transforms.py::TestTransformBronzeCoinsToSilver::test_empty_dataframe PASSED
-tests/test_transforms.py::TestTransformBronzeCoinsToSilver::test_skips_bad_rows PASSED
-tests/test_transforms.py::TestTransformBronzeTrendingToSilver::test_multiple_snapshots PASSED
-tests/test_transforms.py::TestEnrichTrendingWithBtcPrices::test_basic_enrichment PASSED
-tests/test_transforms.py::TestEnrichTrendingWithBtcPrices::test_missing_btc_raises PASSED
-```
+## Example analytics query
 
-### Cobertura dos Testes
-
-| Funcao | Testes | O que valida |
-|--------|--------|-------------|
-| `parse_coin_payload` | 2 | Parsing valido e campos nulos |
-| `parse_trending_payload` | 2 | Multiplas moedas e lista vazia |
-| `transform_bronze_coins_to_silver` | 3 | Linha unica, vazio, erro por linha |
-| `transform_bronze_trending_to_silver` | 1 | Multiplos snapshots |
-| `enrich_trending_with_btc_prices` | 2 | Enriquecimento basico e erro sem BTC |
-
----
-
-## Agendamento
-
-O pipeline executa automaticamente via schedule do Dagster:
-
-- **Job:** `daily_refresh`
-- **Cron:** `0 8 * * *` (todos os dias as 08:00 UTC)
-- **Selecao:** Todos os 5 assets na ordem de dependencia
-
----
-
-## Exemplo de Query na Gold
-
-Apos a materializacao, a tabela `gold.trending_prices` esta pronta para consumo no Looker Studio ou direto no BigQuery:
+After a successful materialization:
 
 ```sql
-SELECT
-  coin_id,
-  name,
-  trending_rank,
-  ROUND(price_usd_estimated, 2) AS price_usd,
-  extracted_at
+SELECT coin_id, name, trending_rank,
+       ROUND(price_usd_estimated, 2) AS price_usd,
+       extracted_at
 FROM gold.trending_prices
 ORDER BY trending_rank;
 ```
 
----
+## Project structure
 
-## Licenca
+- `assets/`: raw, silver and gold Dagster assets and asset check.
+- `definitions.py`: asset graph, job, schedule and resources.
+- `resources.py`: BigQuery and CoinGecko resources.
+- `tests/`: unit tests.
+- `.github/workflows/`: continuous integration.
+- `Dockerfile` and `docker-compose.yml`: containerization; ensure ADC is available within the container without embedding secrets.
 
-Distribuido sob a licenca MIT. Veja `LICENSE` para mais informacoes.
+## License
+
+MIT. See [LICENSE](LICENSE).
